@@ -3,4 +3,4 @@
 # repeated here because this project's mise uses the ruby plugin, which does not
 # pick up .ruby-version on its own.
 [tools]
-ruby = "4.0.0"
+ruby = "4.0.10"
