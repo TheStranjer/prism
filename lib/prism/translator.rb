@@ -34,18 +34,21 @@ module Prism
       engine = build_engine
       result = diff.changed_strings
       requests, backfilled_keys = build_translation_requests(result)
+      plural_requests = plurals? ? build_plural_requests(result) : {}
       write_plan = write_plan_by_locale(requests)
       stale_keys = stale_keys_by_locale(result.source_strings || {}, result.source_locale_root, write_plan)
-      return :unchanged if unchanged && requests.empty? && backfilled_keys.empty? && stale_keys.empty?
-      return :no_strings if requests.empty? && stale_keys.empty?
+      return :unchanged if nothing_to_do?(unchanged, requests, plural_requests, backfilled_keys, stale_keys)
+      return :no_strings if requests.empty? && plural_requests.empty? && stale_keys.empty?
 
       validate_tokens(engine)
 
       Logging.log("Changed strings: #{JSON.pretty_generate(result.changed_strings)}")
+      Logging.log("Plural requests: #{JSON.pretty_generate(plural_requests)}") unless plural_requests.empty?
       Logging.log("Backfilled strings: #{JSON.pretty_generate(backfilled_keys.sort)}") unless backfilled_keys.empty?
       Logging.log("Stale keys: #{JSON.pretty_generate(stale_keys.sort.to_h)}") unless stale_keys.empty?
 
       translations = translate_strings(engine, requests)
+      translate_plurals(engine, plural_requests, translations)
 
       Logging.log("Translations: #{JSON.pretty_generate(translations)}")
 
@@ -195,6 +198,100 @@ module Prism
       translations
     end
 
+    def nothing_to_do?(unchanged, requests, plural_requests, backfilled_keys, stale_keys)
+      unchanged && requests.empty? && plural_requests.empty? && backfilled_keys.empty? && stale_keys.empty?
+    end
+
+    def plurals?
+      source_format.plurals?
+    end
+
+    def plural_key?(key)
+      plurals? && key.include?('.')
+    end
+
+    def source_plurals(source_strings)
+      source_strings.each_with_object({}) do |(key, value), plurals|
+        next unless plural_key?(key)
+
+        name, quantity = key.split('.', 2)
+        (plurals[name] ||= {})[quantity] = value
+      end
+    end
+
+    def required_quantities(locale, source_forms)
+      PluralRules.quantities_for(locale) || source_forms_for(locale, source_forms)
+    end
+
+    def source_forms_for(locale, source_forms)
+      log_missing_plural_rules(locale)
+      source_forms.keys
+    end
+
+    def log_missing_plural_rules(locale)
+      @logged_plural_locales ||= Set.new
+      return unless @logged_plural_locales.add?(locale)
+
+      Logging.log("No plural rules for '#{locale}'; using the source's quantities")
+    end
+
+    def changed_plural_names(changed_strings)
+      changed_strings.keys.select { |key| plural_key?(key) }.map { |key| key.split('.', 2).first }.uniq
+    end
+
+    def build_plural_requests(result)
+      changed_names = changed_plural_names(result.changed_strings || {})
+      targets = target_strings_by_locale(result.source_locale_root)
+      source_plurals(result.source_strings || {}).each_with_object({}) do |(name, forms), requests|
+        by_locale = plural_quantities_by_locale(name, forms, changed_names, targets)
+        requests[name] = { forms: forms, quantities_by_locale: by_locale } unless by_locale.empty?
+      end
+    end
+
+    def target_strings_by_locale(source_root)
+      target_locales.to_h do |locale|
+        [locale, load_flattened_strings(source_format.target_path(@source_file, locale), locale, source_root)]
+      end
+    end
+
+    def plural_quantities_by_locale(name, forms, changed_names, targets)
+      target_locales.each_with_object({}) do |locale, by_locale|
+        next if exclusions_handler.excluded?(name, locale)
+
+        required = required_quantities(locale, forms)
+        by_locale[locale] = required if plural_needed?(name, required, changed_names, targets[locale])
+      end
+    end
+
+    def plural_needed?(name, required, changed_names, target_strings)
+      changed_names.include?(name) || required.any? { |quantity| !target_strings.key?("#{name}.#{quantity}") }
+    end
+
+    def translate_plurals(engine, plural_requests, translations)
+      failures = {}
+
+      plural_requests.each do |name, request|
+        result = engine.get_plural_translations(request[:forms], request[:quantities_by_locale])
+        record_plural_result(result, name, request[:quantities_by_locale], translations, failures)
+      end
+
+      report_failures!(failures) unless failures.empty?
+    end
+
+    def record_plural_result(result, name, quantities_by_locale, translations, failures)
+      quantities_by_locale.each do |locale, quantities|
+        quantities.each do |quantity|
+          key = "#{name}.#{quantity}"
+          value = result.dig('translations', locale, quantity)
+          if usable_translation?(value)
+            record_translation(translations, locale, key, value)
+          else
+            record_failure(failures, key, locale, result['errors'] || {})
+          end
+        end
+      end
+    end
+
     def usable_translation?(translation)
       translation.is_a?(String) && !translation.strip.empty?
     end
@@ -299,16 +396,32 @@ module Prism
     end
 
     def stale_keys_by_locale(source_strings, source_root = nil, keys_written_by_locale = {})
+      plurals = source_plurals(source_strings)
       target_locales.each_with_object({}) do |locale, stale|
         target_path = source_format.target_path(@source_file, locale)
         target_strings = load_flattened_strings(target_path, locale, source_root)
-        keys = keys_to_prune(target_strings.keys, source_strings.keys, keys_written_by_locale[locale] || [])
+        keys = keys_to_prune(target_strings.keys, source_strings.keys, keys_written_by_locale[locale] || [],
+                             locale, plurals)
         stale[locale] = keys unless keys.empty?
       end
     end
 
-    def keys_to_prune(target_keys, source_keys, keys_written_this_pass)
-      (target_keys - source_keys).reject { |key| rebuilt_by_writes?(key, keys_written_this_pass) }
+    def keys_to_prune(target_keys, source_keys, keys_written_this_pass, locale = nil, plurals = {})
+      known = Set.new(source_keys)
+      stale = target_keys.select { |key| stale_key?(key, known, locale, plurals) }
+      stale.reject { |key| rebuilt_by_writes?(key, keys_written_this_pass) }
+    end
+
+    def stale_key?(key, known_keys, locale, plurals)
+      return stale_plural_quantity?(key, locale, plurals) if plural_key?(key)
+
+      !known_keys.include?(key)
+    end
+
+    def stale_plural_quantity?(key, locale, plurals)
+      name, quantity = key.split('.', 2)
+      forms = plurals[name]
+      forms.nil? || !required_quantities(locale, forms).include?(quantity)
     end
 
     def rebuilt_by_writes?(key, keys_written_this_pass)
@@ -343,6 +456,7 @@ module Prism
         target_path = source_format.target_path(@source_file, locale)
         target_strings = load_flattened_strings(target_path, locale, source_root)
         source_strings.each_key do |key|
+          next if plural_key?(key)
           next if changed_keys.include?(key)
           next if target_strings.key?(key)
           next if exclusions_handler.excluded?(key, locale)
@@ -353,6 +467,8 @@ module Prism
 
       requests = {}
       changed_strings.each do |key, value|
+        next if plural_key?(key)
+
         locales = target_locales.reject { |locale| exclusions_handler.excluded?(key, locale) }
         next if locales.empty?
 

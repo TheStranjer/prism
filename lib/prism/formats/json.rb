@@ -5,6 +5,8 @@ require 'json'
 module Prism
   module Formats
     module Json
+      def self.plurals? = false
+
       def self.parse(content)
         return {} if content.nil? || content.strip.empty?
 

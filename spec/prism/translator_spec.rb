@@ -1972,4 +1972,215 @@ RSpec.describe Prism::Translator do
       end
     end
   end
+
+  describe 'Android plurals per language' do
+    let(:android) { Prism::Formats::AndroidXml }
+    let(:source_plural) { { 'one' => '%d post', 'other' => '%d posts' } }
+    let(:ru_forms) { { 'one' => '%d пост', 'few' => '%d поста', 'many' => '%d постов', 'other' => '%d поста' } }
+
+    def android_source(dir, data = { 'post_count' => source_plural })
+      path = File.join(dir, 'res/values/strings.xml')
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, android.serialize(data))
+      path
+    end
+
+    def write_android(dir, qualifier, data)
+      path = File.join(dir, "res/#{qualifier}/strings.xml")
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, android.serialize(data))
+      path
+    end
+
+    def plural_diff(changed:, source:, unchanged: false)
+      instance_double(Prism::DiffExaminer, unchanged?: unchanged, changed_strings: Prism::DiffExaminer::Result.new(
+        changed_strings: changed,
+        source_locale_root: nil,
+        added_strings: {},
+        modified_strings: changed,
+        source_strings: source
+      ))
+    end
+
+    def plural_source_strings(extra = {})
+      { 'post_count.one' => '%d post', 'post_count.other' => '%d posts' }.merge(extra)
+    end
+
+    def plural_engine
+      engine = instance_double(Prism::Engines::ChatGPT)
+      allow(engine).to receive(:validate_token).and_return(true)
+      allow(engine).to receive(:get_plural_translations)
+      allow(engine).to receive(:get_translations)
+      engine
+    end
+
+    def stub_android_run(translator, engine, diff)
+      repo = repo_of(translator)
+      added = []
+      allow(Prism::DiffExaminer).to receive(:new).and_return(diff)
+      allow(translator).to receive(:build_engine).and_return(engine)
+      allow(translator).to receive(:validate_tokens)
+      allow(translator).to receive(:with_token_remote).and_yield('origin')
+      allow(repo).to receive_messages(set_identity: nil, current_branch: 'main', staged_diff: 'diff')
+      allow(repo).to receive(:head_sha).and_return('old', 'new')
+      allow(repo).to receive(:add) { |paths| added.replace(paths) }
+      allow(repo).to receive(:relative_path) { |path| path }
+      allow(repo).to receive(:changed_files) { added }
+      allow(repo).to receive(:commit).and_return(['ok', stub_status(true)])
+      allow(repo).to receive(:push).and_return(['ok', stub_status(true)])
+    end
+
+    def run_android(dir, targets, diff, engine, source_data: { 'post_count' => source_plural })
+      source_path = android_source(dir, source_data)
+      translator = build_translator(source_file: source_path, target_languages: targets, delivery_method: 'push')
+      stub_android_run(translator, engine, diff)
+      translator.run
+    end
+
+    def read_android(dir, qualifier)
+      android.parse(File.read(File.join(dir, "res/#{qualifier}/strings.xml")))
+    end
+
+    it 'translates a changed plural into each language quantities in one engine call' do
+      Dir.mktmpdir do |dir|
+        engine = plural_engine
+        ja = { 'other' => '%d 件' }
+        expect(engine).to receive(:get_plural_translations)
+          .with(source_plural, { 'ru' => %w[one few many other], 'ja' => %w[other] })
+          .once
+          .and_return({ 'translations' => { 'ru' => ru_forms, 'ja' => ja }, 'errors' => {} })
+        diff = plural_diff(changed: plural_source_strings, source: plural_source_strings)
+
+        expect(run_android(dir, %w[ru ja], diff, engine)).to eq(:pushed)
+
+        expect(read_android(dir, 'values-ru')).to eq({ 'post_count' => ru_forms })
+        expect(read_android(dir, 'values-ja')).to eq({ 'post_count' => ja })
+        expect(engine).not_to have_received(:get_translations)
+      end
+    end
+
+    it 'requests only the locale that lacks a required quantity for an unchanged plural' do
+      Dir.mktmpdir do |dir|
+        write_android(dir, 'values-ru', { 'post_count' => ru_forms.except('few') })
+        write_android(dir, 'values-ja', { 'post_count' => { 'other' => '%d 件' } })
+        engine = plural_engine
+        expect(engine).to receive(:get_plural_translations)
+          .with(source_plural, { 'ru' => %w[one few many other] })
+          .and_return({ 'translations' => { 'ru' => ru_forms }, 'errors' => {} })
+        diff = plural_diff(changed: {}, source: plural_source_strings, unchanged: true)
+
+        expect(run_android(dir, %w[ru ja], diff, engine)).to eq(:pushed)
+
+        expect(read_android(dir, 'values-ru')).to eq({ 'post_count' => ru_forms })
+      end
+    end
+
+    it 'prunes quantities a language does not use without any engine call' do
+      Dir.mktmpdir do |dir|
+        write_android(dir, 'values-ja', { 'post_count' => { 'one' => '1', 'other' => '%d 件' } })
+        engine = plural_engine
+        diff = plural_diff(changed: {}, source: plural_source_strings, unchanged: true)
+
+        expect(run_android(dir, ['ja'], diff, engine)).to eq(:pushed)
+
+        expect(engine).not_to have_received(:get_plural_translations)
+        expect(engine).not_to have_received(:get_translations)
+        expect(read_android(dir, 'values-ja')).to eq({ 'post_count' => { 'other' => '%d 件' } })
+      end
+    end
+
+    it 'keeps existing few and many in ru when only another string changes' do
+      Dir.mktmpdir do |dir|
+        write_android(dir, 'values-ru', { 'post_count' => ru_forms, 'greeting' => 'Привет' })
+        engine = plural_engine
+        expect(engine).to receive(:get_translations).with('Hello!', ['ru'])
+                                                    .and_return({ 'translations' => { 'ru' => 'Здравствуйте!' } })
+        source = plural_source_strings('greeting' => 'Hello!')
+        diff = plural_diff(changed: { 'greeting' => 'Hello!' }, source: source)
+
+        data = { 'greeting' => 'Hello!', 'post_count' => source_plural }
+        expect(run_android(dir, ['ru'], diff, engine, source_data: data)).to eq(:pushed)
+
+        expect(engine).not_to have_received(:get_plural_translations)
+        expect(read_android(dir, 'values-ru')).to eq({ 'post_count' => ru_forms, 'greeting' => 'Здравствуйте!' })
+      end
+    end
+
+    it 'uses the source quantities and logs once for a language without plural rules' do
+      Dir.mktmpdir do |dir|
+        engine = plural_engine
+        expect(engine).to receive(:get_plural_translations)
+          .with(source_plural, { 'eo' => %w[one other] })
+          .and_return({ 'translations' => { 'eo' => { 'one' => '%d afiŝo', 'other' => '%d afiŝoj' } } })
+        diff = plural_diff(changed: plural_source_strings, source: plural_source_strings)
+
+        expect(run_android(dir, ['eo'], diff, engine)).to eq(:pushed)
+
+        expect(logged_output).to include("No plural rules for 'eo'; using the source's quantities")
+        expect(logged_output.scan("No plural rules for 'eo'").size).to eq(1)
+      end
+    end
+
+    it 'raises and names the quantity the engine left out' do
+      Dir.mktmpdir do |dir|
+        engine = plural_engine
+        allow(engine).to receive(:get_plural_translations)
+          .and_return({ 'translations' => { 'ru' => ru_forms.except('few') }, 'errors' => {} })
+        diff = plural_diff(changed: plural_source_strings, source: plural_source_strings)
+
+        expect { run_android(dir, ['ru'], diff, engine) }.to raise_error('Translation failures detected')
+        expect(logged_output).to include('post_count.few')
+      end
+    end
+
+    it 'excludes a plural as a whole by its name' do
+      Dir.mktmpdir do |dir|
+        write_json(File.join(dir, 'res/.prism/exceptions.json'), { 'post_count' => ['ru'] })
+        engine = plural_engine
+        expect(engine).to receive(:get_plural_translations)
+          .with(source_plural, { 'ja' => %w[other] })
+          .and_return({ 'translations' => { 'ja' => { 'other' => '%d 件' } } })
+        diff = plural_diff(changed: plural_source_strings, source: plural_source_strings)
+
+        expect(run_android(dir, %w[ru ja], diff, engine)).to eq(:pushed)
+
+        expect(File).not_to exist(File.join(dir, 'res/values-ru/strings.xml'))
+      end
+    end
+
+    it 'never sends a dotted key to get_translations for an Android source' do
+      Dir.mktmpdir do |dir|
+        translator = build_translator(source_file: android_source(dir), target_languages: %w[ru es])
+        strings = plural_source_strings('greeting' => 'Hello!')
+        result = Prism::DiffExaminer::Result.new(
+          changed_strings: strings,
+          source_locale_root: nil,
+          source_strings: strings
+        )
+
+        requests, backfilled = translator.send(:build_translation_requests, result)
+
+        expect(requests.keys).to eq(['greeting'])
+        expect(backfilled).to be_empty
+      end
+    end
+
+    it 'keeps routing nested JSON keys through get_translations' do
+      Dir.mktmpdir do |dir|
+        source_path = File.join(dir, 'locales/en.json')
+        write_json(source_path, { 'home' => { 'title' => 'Home' } })
+        translator = build_translator(source_file: source_path, target_languages: ['fr'])
+        result = Prism::DiffExaminer::Result.new(
+          changed_strings: { 'home.title' => 'Home' },
+          source_locale_root: nil,
+          source_strings: { 'home.title' => 'Home' }
+        )
+
+        requests, = translator.send(:build_translation_requests, result)
+
+        expect(requests).to eq({ 'home.title' => { value: 'Home', locales: ['fr'] } })
+        expect(translator.send(:plurals?)).to be(false)
+      end
+    end
+  end
 end
