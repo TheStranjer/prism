@@ -43,6 +43,87 @@ RSpec.describe Prism::Engines::ChatGPT do
     stubs.verify_stubbed_calls
   end
 
+  describe '#get_plural_translations' do
+    let(:url) { 'https://api.openai.com/v1/chat/completions' }
+    let(:stubs) { Faraday::Adapter::Test::Stubs.new }
+    let(:client) { Faraday.new { |builder| builder.adapter :test, stubs } }
+    let(:engine) { described_class.new(api_token: 'token', model: 'gpt-4o-mini', retries: 1, http_client: client) }
+    let(:forms) { { 'one' => '%d post', 'other' => '%d posts' } }
+    let(:quantities) { { 'ru' => %w[one few many other], 'ja' => %w[other] } }
+    let(:full_answer) do
+      {
+        'translations' => {
+          'ru' => { 'one' => '%d пост', 'few' => '%d поста', 'many' => '%d постов', 'other' => '%d поста' },
+          'ja' => { 'other' => '%d 件の投稿' }
+        }
+      }
+    end
+
+    def tool_response(arguments)
+      { 'choices' => [{ 'message' => { 'tool_calls' => [{ 'function' => { 'arguments' => arguments.to_json } }] } }] }
+        .to_json
+    end
+
+    it 'builds a plural tool-call request and parses translations' do
+      stubs.post(url) do |env|
+        body = JSON.parse(env.body)
+        schema = body['tools'][0]['function']['parameters']['properties']['translations']
+        expect(body['tool_choice']['function']['name']).to eq('plural_translations')
+        expect(body['tools'][0]['function']['name']).to eq('plural_translations')
+        expect(schema['required']).to eq(%w[ru ja])
+        expect(schema['properties']['ru']['required']).to eq(%w[one few many other])
+        expect(schema['properties']['ja']['required']).to eq(%w[other])
+        expect(body['messages'][0]['content']).to include('ru: one, few, many, other; ja: other')
+        expect(body['messages'][1]['content']).to eq(JSON.generate(forms))
+        [200, { 'Content-Type' => 'application/json' }, tool_response(full_answer)]
+      end
+
+      expect(engine.get_plural_translations(forms, quantities)).to eq(full_answer)
+      stubs.verify_stubbed_calls
+    end
+
+    it 'retries when a plural form is missing' do
+      incomplete = { 'translations' => full_answer['translations'].merge(
+        'ru' => full_answer['translations']['ru'].except('few')
+      ) }
+      stubs.post(url) { [200, {}, tool_response(incomplete)] }
+      stubs.post(url) do |env|
+        last = JSON.parse(env.body)['messages'].last
+        expect(last['role']).to eq('user')
+        expect(last['content']).to include('Missing plural forms: ru.few')
+        [200, {}, tool_response(full_answer)]
+      end
+
+      expect(engine.get_plural_translations(forms, quantities)).to eq(full_answer)
+      stubs.verify_stubbed_calls
+    end
+
+    it 'returns an error payload when retries are exhausted' do
+      2.times { stubs.post(url) { [200, {}, tool_response('translations' => { 'ja' => { 'other' => 'x' } })] } }
+
+      result = engine.get_plural_translations(forms, quantities)
+
+      expect(result['translations']).to eq({})
+      expect(result['errors']['_request']).to eq('Missing plural forms: ru.one, ru.few, ru.many, ru.other')
+    end
+
+    it 'returns an error payload on HTTP failure' do
+      stubs.post(url) { [500, {}, 'boom'] }
+
+      expect(engine.get_plural_translations(forms, quantities))
+        .to eq({ 'translations' => {}, 'errors' => { '_request' => 'HTTP 500: boom' } })
+    end
+
+    it 'drops quantities that were not requested' do
+      answer = { 'translations' => full_answer['translations'].merge(
+        'ja' => { 'other' => '%d 件の投稿', 'one' => 'extra' }
+      ) }
+      stubs.post(url) { [200, {}, tool_response(answer)] }
+
+      expect(engine.get_plural_translations(forms, quantities)).to eq(full_answer)
+    end
+  end
+
   describe '#generate_commit_content' do
     it 'generates commit message for push delivery method with both source and staged diffs' do
       stubs = Faraday::Adapter::Test::Stubs.new
