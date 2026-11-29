@@ -5,6 +5,20 @@ require 'rexml/document'
 module Prism
   module Formats
     module AndroidXml
+      QUANTITIES = %w[zero one two few many other].freeze
+
+      module Quantity
+        def self.check(name, quantity)
+          return quantity if QUANTITIES.include?(quantity)
+
+          raise ArgumentError, "Android plural '#{name}' has unknown quantity '#{quantity}'"
+        end
+
+        def self.index(name, quantity)
+          QUANTITIES.index(check(name, quantity.to_s))
+        end
+      end
+
       class Decoder
         ESCAPES = { 'n' => "\n", 't' => "\t" }.freeze
         BLANKS = [' ', "\t", "\n", "\r"].freeze
@@ -74,11 +88,12 @@ module Prism
         root = resources_root(content)
         root.elements.each_with_object({}) do |element, result|
           add_string(element, result) if element.name == 'string'
+          add_plural(element, result) if element.name == 'plurals'
         end
       end
 
       def self.serialize(data)
-        lines = data.sort_by { |name, _| name.to_s }.map { |name, value| string_line(name, value) }
+        lines = data.sort_by { |name, _| name.to_s }.flat_map { |name, value| entry_lines(name, value) }
         ['<?xml version="1.0" encoding="utf-8"?>', '<resources>', *lines, '</resources>'].join("\n") << "\n"
       end
 
@@ -121,6 +136,31 @@ module Prism
         result[name] = decode(element.texts.map(&:value).join)
       end
 
+      def self.add_plural(element, result)
+        return if element.attributes['translatable'] == 'false'
+
+        name = element.attributes['name']
+        raise ArgumentError, dotted_message(name, 'plural') if name.include?('.')
+
+        items = plural_items(element, name)
+        result[name] = items unless items.nil? || items.empty?
+      end
+
+      def self.plural_items(element, name)
+        items = element.elements.select { |child| child.name == 'item' }
+        return plural_markup(name) if items.any? { |item| item.elements.size.positive? }
+
+        items.each_with_object({}) do |item, quantities|
+          quantity = Quantity.check(name, item.attributes['quantity'])
+          quantities[quantity] = decode(item.texts.map(&:value).join)
+        end
+      end
+
+      def self.plural_markup(name)
+        Logging.log("Skipping Android plural '#{name}': it contains markup")
+        nil
+      end
+
       def self.source_dir_message(source_path)
         "Android source file must be in a values directory: #{source_path}"
       end
@@ -129,14 +169,23 @@ module Prism
         Logging.log("Skipping Android string '#{name}': it contains markup")
       end
 
-      def self.dotted_message(name)
-        "Android string name '#{name}' contains '.', which Prism uses as a key separator"
+      def self.dotted_message(name, kind = 'string')
+        "Android #{kind} name '#{name}' contains '.', which Prism uses as a key separator"
       end
 
-      def self.string_line(name, value)
+      def self.entry_lines(name, value)
+        return plural_lines(name, value) if value.is_a?(Hash)
         raise ArgumentError, "Unsupported Android resource value for '#{name}'" unless value.is_a?(String)
 
-        "    <string name=\"#{name}\">#{encode(value)}</string>"
+        ["    <string name=\"#{name}\">#{encode(value)}</string>"]
+      end
+
+      def self.plural_lines(name, quantities)
+        return [] if quantities.empty?
+
+        items = quantities.sort_by { |quantity, _| Quantity.index(name, quantity) }
+        body = items.map { |quantity, text| "        <item quantity=\"#{quantity}\">#{encode(text)}</item>" }
+        ["    <plurals name=\"#{name}\">", *body, '    </plurals>']
       end
 
       def self.decode(raw)
@@ -160,7 +209,8 @@ module Prism
       end
 
       private_class_method :resources_root, :add_string, :skip_markup, :dotted_message, :source_dir_message,
-                           :string_line, :decode, :encode, :escape_text, :needs_quotes?, :qualifier_dir
+                           :entry_lines, :plural_lines, :add_plural, :plural_items, :plural_markup,
+                           :decode, :encode, :escape_text, :needs_quotes?, :qualifier_dir
     end
   end
 end
