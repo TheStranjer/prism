@@ -1,13 +1,13 @@
 # Prism Auto-Translate Action
 
-Auto-translate i18n JSON/YAML files when the source language changes. The action inspects the diff for the source locale file, translates changed keys, backfills missing keys in target locales, updates the target locale files, and delivers the changes via a pull request or direct push.
+Auto-translate i18n JSON/YAML files or Android `strings.xml` resources when the source language changes. The action inspects the diff for the source locale file, translates changed keys, backfills missing keys in target locales, updates the target locale files, and delivers the changes via a pull request or direct push.
 
 ## What it does
 
 1. Checks if the source locale file changed in the specified commit.
 2. Extracts changed keys and their updated strings.
 3. Sends each updated string to the configured engine (ChatGPT today).
-4. Updates target locale files (JSON or YAML, with or without root locale).
+4. Updates target locale files (JSON or YAML, with or without root locale, or Android string resources).
 5. Prunes stale entries: keys present in a target locale file but no longer in the source file are removed, except a leftover string the same run rebuilds as a namespace.
 6. Reports shape collisions: writes that replaced a non-hash value along their path and prunings that stopped at one, each naming the locale, the colliding path, and the value involved.
 7. Commits the changes with either an LLM-generated message (if `llm_commit_messages: true`) or a default message.
@@ -105,6 +105,22 @@ The action searches for the exceptions file starting from the source file's dire
 
 Exclusions hold a key back from translation only, never from pruning. If `marketing` was a string and has become the namespace `marketing.tagline`, listing `marketing.tagline` under `ja` means no run ever writes anything under `marketing`, so the leftover `marketing` string in `ja` is pruned instead of parked in the file as a dead entry. The stale string survives only while some other nested key of that namespace is translated for the locale, because that write rebuilds it.
 
+## Android string resources
+
+- `source_file` is the default-language file, e.g. `app/src/main/res/values/strings.xml`; it must sit in a directory named exactly `values`.
+- Target files go in the matching qualifier directory next to it:
+
+  | Target language | Directory |
+  | --- | --- |
+  | `es` | `values-es/` |
+  | `zh-Hans` | `values-b+zh+Hans/` |
+  | `pt-BR` | `values-b+pt+BR/` |
+
+- Translated: `<string>` elements without `translatable="false"` and without child markup. Strings containing markup (such as `<b>` or `<xliff:g>`) are skipped and logged. Other elements (`<plurals>`, `<string-array>`, ...) are ignored.
+- String names may not contain `.`, which Prism uses as a key separator.
+- Target files are regenerated whenever they change, sorted by name and in one canonical escaping, so comments and other elements in target files are not kept. The source file is never written.
+- Keys in `.prism/exceptions.json` are string names.
+
 ## Development
 
 The Ruby version is declared once, in `.ruby-version`:
@@ -141,7 +157,7 @@ bundle install
 ## Notes
 
 - The action expects the repo to be checked out with full history (`fetch-depth: 0`) so it can inspect diffs.
-- Target locale files are inferred by swapping the source locale filename (e.g. `en.json` -> `fr.json`).
+- Target locale files are inferred by swapping the source locale filename (e.g. `en.json` -> `fr.json`; for Android, by swapping the `values` directory; see Android string resources).
 - Deleting a key from the source file prunes it from every target locale file on the next run, even when nothing needs translating.
 - The `Backfilled strings` a run logs names exactly the keys it queued for the engine, so a key the source holds as a hash, number or nil never appears there: no locale was ever asked to write that entry.
 - The `Stale keys` a run logs names exactly the entries it then removes, because the report and the pruning share one rule: a target string the source grew into a namespace is kept, and never logged, whenever that run writes one of its nested keys.

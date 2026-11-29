@@ -12,6 +12,17 @@ RSpec.describe Prism::Formats do
       expect(described_class.for('a/en.yml')).to eq(Prism::Formats::Yaml)
       expect(described_class.for('a/en.yaml')).to eq(Prism::Formats::Yaml)
     end
+
+    it 'returns AndroidXml for .xml files in a values directory' do
+      expect(described_class.for('app/res/values/strings.xml')).to eq(Prism::Formats::AndroidXml)
+    end
+
+    it 'rejects .xml files outside a values directory' do
+      expect { described_class.for('config/strings.xml') }.to raise_error(
+        ArgumentError,
+        'Unsupported XML locale file: config/strings.xml (Android string resources must live in a values directory)'
+      )
+    end
   end
 
   {

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'fileutils'
 require 'json'
 
 module Prism
@@ -264,6 +265,7 @@ module Prism
 
       return nil unless has_changes
 
+      FileUtils.mkdir_p(File.dirname(target_path))
       File.write(target_path, source_format.serialize(locale_file.data))
       target_path
     end

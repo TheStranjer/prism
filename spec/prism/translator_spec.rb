@@ -320,6 +320,29 @@ RSpec.describe Prism::Translator do
     end
   end
 
+  it 'writes Android string resources into qualifier directories' do
+    Dir.mktmpdir do |dir|
+      source_path = File.join(dir, 'res/values/strings.xml')
+      FileUtils.mkdir_p(File.dirname(source_path))
+      File.write(source_path, "<resources>\n    <string name=\"greeting\">Hello!</string>\n</resources>\n")
+
+      translator = build_translator(source_file: source_path, target_languages: %w[es zh-Hans])
+      result = Prism::DiffExaminer::Result.new(
+        source_locale_root: nil,
+        source_strings: { 'greeting' => 'Hello!' }
+      )
+      translations = { 'es' => { 'greeting' => '¡Hola!' }, 'zh-Hans' => { 'greeting' => '你好' } }
+
+      updated_paths = translator.send(:apply_translations, translations, result)
+
+      es_path = File.join(dir, 'res/values-es/strings.xml')
+      zh_path = File.join(dir, 'res/values-b+zh+Hans/strings.xml')
+      expect(updated_paths).to contain_exactly(es_path, zh_path)
+      expect(File.read(es_path)).to eq(Prism::Formats::AndroidXml.serialize({ 'greeting' => '¡Hola!' }))
+      expect(File.read(zh_path)).to eq(Prism::Formats::AndroidXml.serialize({ 'greeting' => '你好' }))
+    end
+  end
+
   it 'prunes stale keys from YAML locale files' do
     Dir.mktmpdir do |dir|
       source_path = File.join(dir, 'locales/en.yml')

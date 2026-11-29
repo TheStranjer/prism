@@ -13,3 +13,5 @@ group :development do
   gem 'officer_neetzsche', require: false
   gem 'rubocop'
 end
+
+gem 'rexml', '~> 3.4'
