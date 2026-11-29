@@ -1,8 +1,5 @@
 # frozen_string_literal: true
 
-require 'json'
-require 'yaml'
-
 module Prism
   class DiffExaminer
     Result = Struct.new(
@@ -54,17 +51,11 @@ module Prism
     private
 
     def locale_hint
-      @source_locale || LocaleFile.locale_from_path(@source_file)
+      @source_locale || Formats.for(@source_file).locale_from_path(@source_file)
     end
 
     def parse_content(content)
-      return {} if content.nil? || content.strip.empty?
-
-      if @source_file.end_with?('.json')
-        JSON.parse(content)
-      else
-        YAML.safe_load(content, aliases: true) || {}
-      end
+      Formats.for(@source_file).parse(content)
     end
   end
 end

@@ -1,23 +1,8 @@
 # frozen_string_literal: true
 
-require 'json'
-require 'yaml'
-
 module Prism
   class LocaleFile
     attr_reader :root_key, :data, :collisions
-
-    def self.locale_from_path(path)
-      base = File.basename(path)
-      File.basename(base, File.extname(base))
-    end
-
-    def self.target_path_for(source_path, target_locale)
-      ext = File.extname(source_path)
-      File.basename(source_path, ext)
-      dir = File.dirname(source_path)
-      File.join(dir, "#{target_locale}#{ext}")
-    end
 
     def initialize(data, locale_hint: nil, source_root_key: nil)
       @data = data || {}
@@ -66,14 +51,6 @@ module Prism
         hash.delete(key)
       end
       removed
-    end
-
-    def to_serialized(format)
-      if format == :json
-        JSON.pretty_generate(@data)
-      else
-        YAML.dump(@data)
-      end
     end
 
     private

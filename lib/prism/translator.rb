@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'json'
-require 'yaml'
 
 module Prism
   class Translator
@@ -255,10 +254,9 @@ module Prism
     end
 
     def update_locale_file(locale, translations, stale_keys, root_key, shape_collisions)
-      target_path = LocaleFile.target_path_for(@source_file, locale)
-      format = target_path.end_with?('.json') ? :json : :yaml
+      target_path = source_format.target_path(@source_file, locale)
 
-      locale_file = load_locale_file(target_path, format, locale, root_key)
+      locale_file = load_locale_file(target_path, locale, root_key)
 
       has_changes = write_translations(locale_file, translations.fetch(locale, {}))
       has_changes = true if prune_stale_keys(locale_file, stale_keys.fetch(locale, []))
@@ -266,12 +264,12 @@ module Prism
 
       return nil unless has_changes
 
-      File.write(target_path, locale_file.to_serialized(format))
+      File.write(target_path, source_format.serialize(locale_file.data))
       target_path
     end
 
-    def load_locale_file(target_path, format, locale, root_key)
-      data = load_target_data(target_path, format)
+    def load_locale_file(target_path, locale, root_key)
+      data = load_target_data(target_path)
       locale_file = LocaleFile.new(data, locale_hint: locale, source_root_key: root_key)
       ensure_root(locale_file, locale, root_key)
     end
@@ -300,7 +298,7 @@ module Prism
 
     def stale_keys_by_locale(source_strings, source_root = nil, keys_written_by_locale = {})
       target_locales.each_with_object({}) do |locale, stale|
-        target_path = LocaleFile.target_path_for(@source_file, locale)
+        target_path = source_format.target_path(@source_file, locale)
         target_strings = load_flattened_strings(target_path, locale, source_root)
         keys = keys_to_prune(target_strings.keys, source_strings.keys, keys_written_by_locale[locale] || [])
         stale[locale] = keys unless keys.empty?
@@ -340,7 +338,7 @@ module Prism
       missing_locales_by_key = {}
 
       target_locales.each do |locale|
-        target_path = LocaleFile.target_path_for(@source_file, locale)
+        target_path = source_format.target_path(@source_file, locale)
         target_strings = load_flattened_strings(target_path, locale, source_root)
         source_strings.each_key do |key|
           next if changed_keys.include?(key)
@@ -376,28 +374,25 @@ module Prism
       missing_locales_by_key[key] << locale
     end
 
-    def load_target_data(target_path, format)
+    def load_target_data(target_path)
       return {} unless File.exist?(target_path)
 
-      content = File.read(target_path)
-      format == :json ? JSON.parse(content) : (YAML.safe_load(content, aliases: true) || {})
+      source_format.parse(File.read(target_path))
     end
 
     def load_flattened_strings(path, locale, source_root = nil)
       return {} unless File.exist?(path)
 
-      content = File.read(path)
-      data = if path.end_with?('.json')
-               JSON.parse(content)
-             else
-               YAML.safe_load(content, aliases: true) || {}
-             end
-
+      data = source_format.parse(File.read(path))
       LocaleFile.new(data, locale_hint: locale, source_root_key: source_root).flattened_strings
     end
 
+    def source_format
+      @source_format ||= Formats.for(@source_file)
+    end
+
     def source_locale
-      @source_locale ||= LocaleFile.locale_from_path(@source_file)
+      @source_locale ||= source_format.locale_from_path(@source_file)
     end
 
     def target_locales

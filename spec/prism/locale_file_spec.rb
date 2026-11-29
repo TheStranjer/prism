@@ -15,7 +15,7 @@ RSpec.describe Prism::LocaleFile do
     locale = described_class.new({ 'en' => {} }, locale_hint: 'en')
     locale.set_value('home.title', 'Homepage')
 
-    expect(locale.to_serialized(:json)).to include('Homepage')
+    expect(locale.data).to eq({ 'en' => { 'home' => { 'title' => 'Homepage' } } })
   end
 
   describe '#set_value' do
