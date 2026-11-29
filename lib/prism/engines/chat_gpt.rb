@@ -104,7 +104,7 @@ module Prism
         'You are a translation engine for i18n strings. ' \
           "Translate the user message into each of: #{target_languages.join(', ')}. " \
           'You must call the translations tool and provide non-empty values for every locale key. ' \
-          'Preserve placeholders and formatting exactly (e.g., %<name>s, {{count}}, %s). ' \
+          'Preserve placeholders and formatting exactly (e.g., %<name>s, {{count}}, %s, %1$s, %2$d, %%). ' \
           'If a locale cannot be translated, include an error message for that locale in errors.'
       end
 
