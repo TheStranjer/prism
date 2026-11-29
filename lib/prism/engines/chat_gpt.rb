@@ -38,6 +38,29 @@ module Prism
         error_payload("Unexpected error parsing translation response: #{e.message}")
       end
 
+      def get_plural_translations(forms, quantities_by_locale)
+        messages = plural_messages(forms, quantities_by_locale)
+        last_error = nil
+
+        (0..@retries).each do
+          payload = build_plural_payload(messages, quantities_by_locale)
+          response = @http_client.post(OPENAI_URL, payload.to_json, headers)
+          return error_payload("HTTP #{response.status}: #{response.body}") unless response.success?
+
+          translation, reason = parse_plural_response(response, quantities_by_locale)
+          return translation if translation
+
+          last_error = reason
+          messages = retry_messages(messages, reason)
+        end
+
+        error_payload(last_error || 'No tool call or JSON content in response')
+      rescue JSON::ParserError => e
+        error_payload("Invalid JSON in tool call arguments: #{e.message}")
+      rescue StandardError => e
+        error_payload("Unexpected error parsing translation response: #{e.message}")
+      end
+
       def generate_commit_content(source_commit_diff:, staged_diff:, delivery_method:)
         tool = commit_tool(delivery_method)
         tool_name = tool[:function][:name]
@@ -157,6 +180,107 @@ module Prism
         return [parsed, nil] if absent_locales.empty?
 
         [nil, "Missing translations for locales: #{absent_locales.join(', ')}"]
+      end
+
+      def plural_messages(forms, quantities_by_locale)
+        [
+          { role: 'system', content: plural_system_prompt(quantities_by_locale) },
+          { role: 'user', content: JSON.generate(forms) }
+        ]
+      end
+
+      def build_plural_payload(messages, quantities_by_locale)
+        tool = plural_translation_tool(quantities_by_locale)
+        {
+          model: @model,
+          messages: messages,
+          tools: [tool],
+          tool_choice: { type: 'function', function: { name: tool[:function][:name] } }
+        }
+      end
+
+      def plural_system_prompt(quantities_by_locale)
+        requested = quantities_by_locale.map { |locale, quantities| "#{locale}: #{quantities.join(', ')}" }.join('; ')
+        'You are a translation engine for plural i18n strings. ' \
+          'The user message is a JSON object mapping CLDR plural categories to the source forms of one message. ' \
+          'For each target locale, write one translation per requested CLDR plural category, ' \
+          'using the grammatical form that category takes in that language. ' \
+          "Requested categories: #{requested}. " \
+          'You must call the plural_translations tool and provide a non-empty value ' \
+          'for every requested category of every locale. ' \
+          'Preserve placeholders and formatting exactly (e.g., %<name>s, {{count}}, %s, %1$s, %2$d, %%). ' \
+          'If a locale cannot be translated, include an error message for that locale in errors.'
+      end
+
+      def plural_translation_tool(quantities_by_locale)
+        locale_properties = quantities_by_locale.transform_values do |quantities|
+          {
+            type: 'object',
+            properties: quantities.to_h { |quantity| [quantity, { type: 'string' }] },
+            required: quantities,
+            additionalProperties: false
+          }
+        end
+
+        {
+          type: 'function',
+          function: {
+            name: 'plural_translations',
+            description: 'Return plural translations keyed by target locale and CLDR plural category, ' \
+                         'and optional per-locale errors.',
+            parameters: {
+              type: 'object',
+              properties: {
+                translations: {
+                  type: 'object',
+                  properties: locale_properties,
+                  required: quantities_by_locale.keys,
+                  additionalProperties: false
+                },
+                errors: {
+                  type: 'object',
+                  properties: quantities_by_locale.keys.to_h { |locale| [locale, { type: 'string' }] }.merge(
+                    '_request' => { type: 'string' }
+                  ),
+                  additionalProperties: false
+                }
+              },
+              required: ['translations']
+            }
+          }
+        }
+      end
+
+      def parse_plural_response(response, quantities_by_locale)
+        body = JSON.parse(response.body)
+        message = body.dig('choices', 0, 'message') || {}
+        arguments = tool_arguments_from(message)
+        return [nil, 'No tool call or JSON content in response'] unless arguments
+
+        parsed = JSON.parse(arguments)
+        return [nil, 'Tool call arguments are not a JSON object'] unless parsed.is_a?(Hash)
+
+        missing = missing_plural_forms(parsed['translations'], quantities_by_locale)
+        return [restrict_plural_forms(parsed, quantities_by_locale), nil] if missing.empty?
+
+        [nil, "Missing plural forms: #{missing.join(', ')}"]
+      end
+
+      def restrict_plural_forms(parsed, quantities_by_locale)
+        restricted = quantities_by_locale.to_h do |locale, quantities|
+          [locale, parsed['translations'][locale].slice(*quantities)]
+        end
+        parsed.merge('translations' => restricted)
+      end
+
+      def missing_plural_forms(translations, quantities_by_locale)
+        translations = {} unless translations.is_a?(Hash)
+
+        quantities_by_locale.flat_map do |locale, quantities|
+          forms = translations[locale]
+          forms = {} unless forms.is_a?(Hash)
+          quantities.reject { |quantity| present_string?(forms, quantity) }.map { |quantity| "#{locale}.#{quantity}" }
+        end
       end
 
       def tool_arguments_from(message)
