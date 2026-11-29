@@ -64,16 +64,83 @@ RSpec.describe Prism::Formats::AndroidXml do
       expect(decoded('Tom &amp; Jerry')).to eq('Tom & Jerry')
     end
 
-    it 'ignores plurals, string arrays and comments' do
+    it 'ignores string arrays and comments' do
       xml = resources(<<~BODY)
         <!-- note -->
-        <plurals name="p"><item quantity="one">One</item></plurals>
         <string-array name="arr"><item>A</item></string-array>
         <integer name="i">3</integer>
         <string name="a">Hello</string>
       BODY
 
       expect(described_class.parse(xml)).to eq({ 'a' => 'Hello' })
+    end
+  end
+
+  describe '.parse plurals' do
+    def plural_xml(body)
+      resources("<plurals name=\"post_count\">#{body}</plurals>")
+    end
+
+    after { Prism::Logging.reset! }
+
+    it 'reads a plural as a nested hash' do
+      xml = resources(<<~BODY)
+        <string name="greeting">Hello</string>
+        <plurals name="post_count">
+            <item quantity="one">%d post</item>
+            <item quantity="other">%d posts</item>
+        </plurals>
+      BODY
+
+      expect(described_class.parse(xml)).to eq(
+        { 'greeting' => 'Hello', 'post_count' => { 'one' => '%d post', 'other' => '%d posts' } }
+      )
+    end
+
+    it 'skips non-translatable plurals' do
+      xml = resources('<plurals name="p" translatable="false"><item quantity="one">x</item></plurals>')
+
+      expect(described_class.parse(xml)).to eq({})
+    end
+
+    it 'raises on an unknown quantity' do
+      xml = plural_xml('<item quantity="several">x</item>')
+
+      expect { described_class.parse(xml) }.to raise_error(
+        ArgumentError, "Android plural 'post_count' has unknown quantity 'several'"
+      )
+    end
+
+    it 'skips and logs a plural containing markup' do
+      Prism::Logging.output = StringIO.new
+      xml = plural_xml('<item quantity="one"><b>x</b></item><item quantity="other">y</item>')
+
+      expect(described_class.parse(xml)).to eq({})
+      expect(Prism::Logging.output.string).to include("Skipping Android plural 'post_count': it contains markup")
+    end
+
+    it 'raises on a dotted plural name' do
+      xml = resources('<plurals name="a.b"><item quantity="one">x</item></plurals>')
+
+      expect { described_class.parse(xml) }.to raise_error(
+        ArgumentError, "Android plural name 'a.b' contains '.', which Prism uses as a key separator"
+      )
+    end
+
+    it 'leaves out a plural without items' do
+      expect(described_class.parse(plural_xml(''))).to eq({})
+    end
+
+    it 'ignores child elements that are not items' do
+      xml = plural_xml('<other>x</other><item quantity="one">y</item>')
+
+      expect(described_class.parse(xml)).to eq({ 'post_count' => { 'one' => 'y' } })
+    end
+
+    it 'decodes item text' do
+      xml = plural_xml("<item quantity=\"one\">Don\\'t</item>")
+
+      expect(described_class.parse(xml)).to eq({ 'post_count' => { 'one' => "Don't" } })
     end
   end
 
@@ -161,10 +228,47 @@ RSpec.describe Prism::Formats::AndroidXml do
       XML
     end
 
-    it 'rejects non-string values' do
-      expect { described_class.serialize({ 'p' => { 'one' => 'x' } }) }.to raise_error(
+    it 'rejects values that are neither strings nor hashes' do
+      expect { described_class.serialize({ 'p' => 3 }) }.to raise_error(
         ArgumentError, "Unsupported Android resource value for 'p'"
       )
+    end
+
+    it 'writes plurals sorted among strings with ordered quantities' do
+      data = { 'b' => 'Bee', 'a' => { 'other' => 'x', 'one' => 'y' } }
+
+      expect(described_class.serialize(data)).to eq(<<~XML)
+        <?xml version="1.0" encoding="utf-8"?>
+        <resources>
+            <plurals name="a">
+                <item quantity="one">y</item>
+                <item quantity="other">x</item>
+            </plurals>
+            <string name="b">Bee</string>
+        </resources>
+      XML
+    end
+
+    it 'rejects an unknown plural quantity' do
+      expect { described_class.serialize({ 'p' => { 'several' => 'x' } }) }.to raise_error(
+        ArgumentError, "Android plural 'p' has unknown quantity 'several'"
+      )
+    end
+
+    it 'omits an empty plural' do
+      expect(described_class.serialize({ 'p' => {}, 'a' => 'A' })).to eq(<<~XML)
+        <?xml version="1.0" encoding="utf-8"?>
+        <resources>
+            <string name="a">A</string>
+        </resources>
+      XML
+    end
+
+    it 'round-trips plurals with every quantity' do
+      quantities = described_class::QUANTITIES.to_h { |quantity| [quantity, "#{quantity} it's"] }
+      data = { 'a' => 'Hello', 'p' => quantities }
+
+      expect(described_class.parse(described_class.serialize(data))).to eq(data)
     end
 
     it 'round-trips through parse' do

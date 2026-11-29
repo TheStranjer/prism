@@ -343,6 +343,29 @@ RSpec.describe Prism::Translator do
     end
   end
 
+  it 'writes Android plurals quantity by quantity' do
+    Dir.mktmpdir do |dir|
+      source_path = File.join(dir, 'res/values/strings.xml')
+      FileUtils.mkdir_p(File.dirname(source_path))
+      source = { 'post_count' => { 'one' => '%d post', 'other' => '%d posts' } }
+      File.write(source_path, Prism::Formats::AndroidXml.serialize(source))
+
+      translator = build_translator(source_file: source_path, target_languages: ['es'])
+      result = Prism::DiffExaminer::Result.new(
+        source_locale_root: nil,
+        source_strings: { 'post_count.one' => '%d post', 'post_count.other' => '%d posts' }
+      )
+      translations = { 'es' => { 'post_count.one' => '%d publicación', 'post_count.other' => '%d publicaciones' } }
+
+      updated_paths = translator.send(:apply_translations, translations, result)
+
+      es_path = File.join(dir, 'res/values-es/strings.xml')
+      expected = { 'post_count' => { 'one' => '%d publicación', 'other' => '%d publicaciones' } }
+      expect(updated_paths).to contain_exactly(es_path)
+      expect(File.read(es_path)).to eq(Prism::Formats::AndroidXml.serialize(expected))
+    end
+  end
+
   it 'prunes stale keys from YAML locale files' do
     Dir.mktmpdir do |dir|
       source_path = File.join(dir, 'locales/en.yml')

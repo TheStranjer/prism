@@ -116,10 +116,10 @@ Exclusions hold a key back from translation only, never from pruning. If `market
   | `zh-Hans` | `values-b+zh+Hans/` |
   | `pt-BR` | `values-b+pt+BR/` |
 
-- Translated: `<string>` elements without `translatable="false"` and without child markup. Strings containing markup (such as `<b>` or `<xliff:g>`) are skipped and logged. Other elements (`<plurals>`, `<string-array>`, ...) are ignored.
+- Translated: `<string>` elements without `translatable="false"` and without child markup. Strings containing markup (such as `<b>` or `<xliff:g>`) are skipped and logged. `<plurals>` are translated too: each quantity is its own key, `name.quantity` (e.g. `post_count.one`), and that dotted form is also what `.prism/exceptions.json` uses. A plural containing markup is skipped and logged, and an unknown quantity is an error. For now every target gets the source's quantities (the next ticket adds per-language quantities). Other elements (`<string-array>`, ...) are ignored.
 - String names may not contain `.`, which Prism uses as a key separator.
 - Target files are regenerated whenever they change, sorted by name and in one canonical escaping, so comments and other elements in target files are not kept. The source file is never written.
-- Keys in `.prism/exceptions.json` are string names.
+- Keys in `.prism/exceptions.json` are string names, or `name.quantity` for plural items.
 
 ## Development
 
