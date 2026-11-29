@@ -116,10 +116,10 @@ Exclusions hold a key back from translation only, never from pruning. If `market
   | `zh-Hans` | `values-b+zh+Hans/` |
   | `pt-BR` | `values-b+pt+BR/` |
 
-- Translated: `<string>` elements without `translatable="false"` and without child markup. Strings containing markup (such as `<b>` or `<xliff:g>`) are skipped and logged. `<plurals>` are translated too: each quantity is its own key, `name.quantity` (e.g. `post_count.one`), and that dotted form is also what `.prism/exceptions.json` uses. A plural containing markup is skipped and logged, and an unknown quantity is an error. For now every target gets the source's quantities (the next ticket adds per-language quantities). Other elements (`<string-array>`, ...) are ignored.
+- Translated: `<string>` elements without `translatable="false"` and without child markup. Strings containing markup (such as `<b>` or `<xliff:g>`) are skipped and logged. `<plurals>` are translated too, and each target language gets the plural quantities CLDR requires for it, translated together in one engine call. For an `en` source with `one`/`other`, `ru` gets `one`, `few`, `many` and `other`, while `ja` gets only `other`. Quantities a language does not use (such as `one` in `ja`) are removed from its file, and quantities it needs but lacks are requested on the next run. Languages missing from Prism's table (`lib/prism/plural_rules.rb`) get the source's quantities, and a log line says so. If Android Lint disagrees with the table for a language, that file is the one place to change. A plural containing markup is skipped and logged, and an unknown quantity is an error. Other elements (`<string-array>`, ...) are ignored.
 - String names may not contain `.`, which Prism uses as a key separator.
 - Target files are regenerated whenever they change, sorted by name and in one canonical escaping, so comments and other elements in target files are not kept. The source file is never written.
-- Keys in `.prism/exceptions.json` are string names, or `name.quantity` for plural items.
+- Keys in `.prism/exceptions.json` are string names or plural names. A plural is excluded as a whole, e.g. `"post_count": ["ru"]`.
 
 ## Development
 

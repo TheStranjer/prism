@@ -82,6 +82,8 @@ module Prism
         end
       end
 
+      def self.plurals? = true
+
       def self.parse(content)
         return {} if content.nil? || content.strip.empty?
 
@@ -143,12 +145,12 @@ module Prism
         raise ArgumentError, dotted_message(name, 'plural') if name.include?('.')
 
         items = plural_items(element, name)
-        result[name] = items unless items.nil? || items.empty?
+        result[name] = items if items.is_a?(Hash) && !items.empty?
       end
 
       def self.plural_items(element, name)
         items = element.elements.select { |child| child.name == 'item' }
-        return plural_markup(name) if items.any? { |item| item.elements.size.positive? }
+        return skip_markup(name, 'plural') if items.any? { |item| item.elements.size.positive? }
 
         items.each_with_object({}) do |item, quantities|
           quantity = Quantity.check(name, item.attributes['quantity'])
@@ -156,17 +158,12 @@ module Prism
         end
       end
 
-      def self.plural_markup(name)
-        Logging.log("Skipping Android plural '#{name}': it contains markup")
-        nil
-      end
-
       def self.source_dir_message(source_path)
         "Android source file must be in a values directory: #{source_path}"
       end
 
-      def self.skip_markup(name)
-        Logging.log("Skipping Android string '#{name}': it contains markup")
+      def self.skip_markup(name, kind = 'string')
+        Logging.log("Skipping Android #{kind} '#{name}': it contains markup")
       end
 
       def self.dotted_message(name, kind = 'string')
@@ -209,7 +206,7 @@ module Prism
       end
 
       private_class_method :resources_root, :add_string, :skip_markup, :dotted_message, :source_dir_message,
-                           :entry_lines, :plural_lines, :add_plural, :plural_items, :plural_markup,
+                           :entry_lines, :plural_lines, :add_plural, :plural_items,
                            :decode, :encode, :escape_text, :needs_quotes?, :qualifier_dir
     end
   end

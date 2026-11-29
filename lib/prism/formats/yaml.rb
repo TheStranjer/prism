@@ -5,6 +5,8 @@ require 'yaml'
 module Prism
   module Formats
     module Yaml
+      def self.plurals? = false
+
       def self.parse(content)
         return {} if content.nil? || content.strip.empty?
 
